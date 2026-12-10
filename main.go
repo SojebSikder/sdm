@@ -15,7 +15,7 @@ import (
 )
 
 var appName = "sdm"
-var appVersion = "0.0.2"
+var appVersion = "0.1.0"
 
 var bar = progress.New()
 
