@@ -17,7 +17,7 @@ type DownloadPartOption struct {
 	Output  string
 	Start   int
 	End     int
-	Cookies string
+	Request RequestOption
 	BufSize *int
 }
 
@@ -28,15 +28,11 @@ func DownloadPart(opt DownloadPartOption) error {
 	default:
 	}
 
-	req, err := http.NewRequestWithContext(opt.Ctx, "GET", opt.Url, nil)
+	req, err := newRequest(opt.Ctx, opt.Url, opt.Request)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", opt.Start, opt.End))
-
-	if opt.Cookies != "" {
-		req.Header.Set("Cookie", opt.Cookies)
-	}
 
 	resp, err := opt.Client.Do(req)
 	if err != nil {

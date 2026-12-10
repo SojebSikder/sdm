@@ -2,10 +2,12 @@ package downloader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"sojebsikder/go-idm/internal/progress"
 	"strconv"
@@ -37,47 +39,45 @@ func DownloadFile(opt DownloadFileOption) error {
 		MaxIdleConnsPerHost: 100,
 		MaxConnsPerHost:     100,
 	}
-	client := &http.Client{Transport: transport}
+	client := newClient(transport)
+	reqOpt := RequestOption{
+		Cookies:   opt.Cookies,
+		Headers:   opt.Headers,
+		UserAgent: opt.UserAgent,
+	}
 
 	// Request first byte to check partial support
-	req, err := http.NewRequestWithContext(opt.Ctx, "GET", opt.Url, nil)
+	req, err := newRequest(opt.Ctx, opt.Url, reqOpt)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Range", "bytes=0-0")
-	if opt.Cookies != "" {
-		req.Header.Set("Cookie", opt.Cookies)
-	}
-	// parse headers
-	for _, h := range opt.Headers {
-		headerParts := strings.SplitN(h, ":", 2)
-		if len(headerParts) == 2 {
-			// set header key and value
-			req.Header.Set(strings.TrimSpace(headerParts[0]), strings.TrimSpace(headerParts[1]))
-		} else {
-			return fmt.Errorf("invalid header format")
-		}
-	}
-	if opt.UserAgent != "" {
-		req.Header.Set("User-Agent", opt.UserAgent)
-	}
 
 	resp, err := client.Do(req)
 	if err != nil {
+		// unwrap *url.Error so redirect/auth hints aren't buried behind a long URL
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return urlErr.Err
+		}
 		return err
 	}
-	defer resp.Body.Close()
+	resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return statusError(resp.StatusCode)
+	}
 
 	// If server doesn't support range requests
 	if resp.StatusCode != http.StatusPartialContent {
 		fmt.Println("Server does not support partial downloads, using single-thread mode...")
 		return SingleDownload(SingleDownloadFileOption{
-			Bar:       opt.Bar,
-			Url:       opt.Url,
-			Output:    opt.Output,
-			Cookies:   opt.Cookies,
-			Headers:   opt.Headers,
-			UserAgent: opt.UserAgent,
+			Ctx:     opt.Ctx,
+			Client:  client,
+			Bar:     opt.Bar,
+			Url:     opt.Url,
+			Output:  opt.Output,
+			Request: reqOpt,
 		})
 	}
 
@@ -146,7 +146,7 @@ func DownloadFile(opt DownloadFileOption) error {
 					Output:  opt.Output,
 					Start:   start,
 					End:     end,
-					Cookies: opt.Cookies,
+					Request: reqOpt,
 				})
 
 				if err == nil {
@@ -189,45 +189,29 @@ func DownloadFile(opt DownloadFileOption) error {
 }
 
 type SingleDownloadFileOption struct {
-	Bar       *progress.Bar
-	Url       string
-	Output    string
-	Cookies   string
-	Headers   []string
-	UserAgent string
+	Ctx     context.Context
+	Client  *http.Client
+	Bar     *progress.Bar
+	Url     string
+	Output  string
+	Request RequestOption
 }
 
 // Single-threaded fallback
 func SingleDownload(opt SingleDownloadFileOption) error {
-	req, err := http.NewRequest("GET", opt.Url, nil)
+	req, err := newRequest(opt.Ctx, opt.Url, opt.Request)
 	if err != nil {
 		return err
 	}
 
-	if opt.Cookies != "" {
-		req.Header.Set("Cookie", opt.Cookies)
-	}
-	for _, h := range opt.Headers {
-		headerParts := strings.SplitN(h, ":", 2)
-		if len(headerParts) == 2 {
-			// set header key and value
-			req.Header.Set(strings.TrimSpace(headerParts[0]), strings.TrimSpace(headerParts[1]))
-		} else {
-			return fmt.Errorf("invalid header format")
-		}
-	}
-	if opt.UserAgent != "" {
-		req.Header.Set("User-Agent", opt.UserAgent)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := opt.Client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server returned status code %d", resp.StatusCode)
+		return statusError(resp.StatusCode)
 	}
 
 	file, err := os.Create(opt.Output)
